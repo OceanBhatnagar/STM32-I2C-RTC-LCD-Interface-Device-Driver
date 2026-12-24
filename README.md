@@ -52,32 +52,27 @@ This repository implements bare-metal-friendly **Board Support Package (BSP)** d
 
 The application separates board-specific HAL initialization (`CODE/Src/`) from reusable peripheral logic (`CODE/BSP/`).
 
-```mermaid
-flowchart LR
-    MAIN["main.c (Poll & Format Loop)"] -->|"ds1307_get_current_time / date"| RTC["rtc.c / rtc.h (BCD + Registers)"]
-    MAIN -->|"lcd_put_cursor / lcd_send_string"| LCD["lcd.c / lcd.h (4-Bit Nibble Framing)"]
-    RTC -->|"hi2c2 (100 ms timeout)"| I2C2["I2C2 Controller (PB10/PB11 @ 100 kHz)"]
-    LCD -->|"hi2c1 (4-byte burst)"| I2C1["I2C1 Controller (PB8/PB9 @ 400 kHz)"]
-    I2C2 <-->|"0x68 (0xD0)"| DS["DS1307 RTC Module"]
-    I2C1 -->|"0x27 (0x4E)"| EXP["PCF8574 + 16x2 LCD"]
-```
+<p align="center">
+  <img src="docs/images/architecture_roadmap.png" alt="System Architecture & Engineering Stack" width="100%" />
+</p>
+
 
 ### Runtime Execution Flow
 
-```mermaid
-flowchart TD
-    BOOT["HAL_Init & SystemClock_Config (64 MHz PLL)"] --> INIT["MX_GPIO_Init, MX_I2C1_Init, MX_I2C2_Init"]
-    INIT --> DEV["lcd_init() & ds1307_init()"]
-    DEV --> CHK{"current_date.year == 0?"}
-    CHK -- "Yes (Power Loss / Fresh RTC)" --> SET["Display 'Setting Time...', write 12:30:00 & 16/01/26"]
-    SET --> LOOP
-    CHK -- "No (Valid RTC)" --> LOOP["Poll DS1307 Time & Date"]
-    LOOP --> FMT["Format hh:mm:ss & dd/mm/yy ('ER' if > 99)"]
-    FMT --> DISP["Update LCD Row 0 & Row 1, HAL_Delay(1000)"]
-    DISP --> LOOP
-```
 
-For deep-dive protocol details (clock dividers, PCF8574 control bitmasks, and HD44780 timing), see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- HAL_Init & SystemClock_Config (64 MHz PLL) → MX_GPIO_Init, MX_I2C1_Init, MX_I2C2_Init
+- MX_GPIO_Init, MX_I2C1_Init, MX_I2C2_Init → lcd_init() & ds1307_init()
+- lcd_init() & ds1307_init() → current_date.year == 0?
+- current_date.year == 0? -- "Yes (Power Loss / Fresh RTC)" → Display 'Setting Time...', write 12:30:00 & 16/01/26
+- Display 'Setting Time...', write 12:30:00 & 16/01/26 → Poll DS1307 Time & Date
+- current_date.year == 0? -- "No (Valid RTC)" → Poll DS1307 Time & Date
+- Poll DS1307 Time & Date → Format hh:mm:ss & dd/mm/yy ('ER' if > 99)
+- Format hh:mm:ss & dd/mm/yy ('ER' if > 99) → Update LCD Row 0 & Row 1, HAL_Delay(1000)
+- Update LCD Row 0 & Row 1, HAL_Delay(1000) → Poll DS1307 Time & Date
+
+
+
+For deep-dive protocol details (clock dividers, PCF8574 control bitmasks, and HD44780 timing), see [docs/ARCHITECTURE.md](#reference-architecture).
 
 ---
 
@@ -106,7 +101,7 @@ For deep-dive protocol details (clock dividers, PCF8574 control bitmasks, and HD
 | **LCD BSP** | [`CODE/BSP/Inc/lcd.h`](CODE/BSP/Inc/lcd.h) | `SLAVE_ADDRESS_LCD` (`0x27`), `lcd_init()`, `lcd_send_cmd()`, `lcd_send_string()`, `lcd_clear()`, `lcd_put_cursor(row, col)`, `lcd_display_return_home()` |
 | **RTC BSP** | [`CODE/BSP/Inc/rtc.h`](CODE/BSP/Inc/rtc.h) | `DS1307_I2C_ADDR` (`0x68 << 1`), `RTC_time_t`, `RTC_date_t`, `ds1307_init()`, `ds1307_set_current_time()`, `ds1307_get_current_time()`, `ds1307_set_current_date()`, `ds1307_get_current_date()` |
 
-Additional wiring, pull-up, and bring-up guidance is documented in [docs/HARDWARE.md](docs/HARDWARE.md).
+Additional wiring, pull-up, and bring-up guidance is documented in [docs/HARDWARE.md](#reference-hardware).
 
 ---
 
@@ -180,3 +175,178 @@ This repository stores the portable application (`CODE/Inc`, `CODE/Src`) and cus
 Engineered by **Ocean Bhatnagar** • Licensed under the [MIT License](LICENSE)
 
 </div>
+
+
+<a id="reference-architecture"></a>
+<details>
+<summary>Engineering reference — Architecture</summary>
+
+# Firmware & BSP Architecture
+
+This document details the software layering, clock tree, and I2C protocol implementation used in the STM32F410RB DS1307 RTC and 16x2 LCD driver project.
+
+---
+
+## 1. Layered Software Architecture
+
+
+- Application Layer (CODE/Src/main.c) → RTC BSP Driver (CODE/BSP/Src/rtc.c, rtc.h)
+- Application Layer (CODE/Src/main.c) → LCD BSP Driver (CODE/BSP/Src/lcd.c, lcd.h)
+- RTC BSP Driver (CODE/BSP/Src/rtc.c, rtc.h) → STM32F4xx HAL I2C & GPIO (stm32f4xx_hal_msp.c)
+- LCD BSP Driver (CODE/BSP/Src/lcd.c, lcd.h) → STM32F4xx HAL I2C & GPIO (stm32f4xx_hal_msp.c)
+- STM32F4xx HAL I2C & GPIO (stm32f4xx_hal_msp.c) → I2C2 Peripheral - PB10/PB11 (100 kHz)
+- STM32F4xx HAL I2C & GPIO (stm32f4xx_hal_msp.c) → I2C1 Peripheral - PB8/PB9 (400 kHz)
+- I2C2 Peripheral - PB10/PB11 (100 kHz) → DS1307 RTC (0x68)
+- I2C1 Peripheral - PB8/PB9 (400 kHz) → PCF8574 + 16x2 LCD (0x27)
+
+
+
+### Separation of Concerns
+- **Application Layer (`CODE/Src/main.c`)**: Initializes clocks, GPIO, and I2C peripherals; runs power-loss detection (`current_date.year == 0`); formats `RTC_time_t` and `RTC_date_t` structs into `hh:mm:ss` and `dd/mm/yy` ASCII strings; and refreshes the LCD every `1000 ms`.
+- **RTC BSP (`CODE/BSP/Src/rtc.c`, `CODE/BSP/Inc/rtc.h`)**: Abstracts DS1307 register addressing (`0x00`–`0x06`), Clock Halt (`CH`) bit management, 12h/24h mode flag bits, and Binary-Coded Decimal (BCD) conversion.
+- **LCD BSP (`CODE/BSP/Src/lcd.c`, `CODE/BSP/Inc/lcd.h`)**: Implements HD44780 4-bit initialization, DDRAM cursor addressing, and PCF8574 nibble-strobe framing.
+- **MSP & Startup (`CODE/Src/stm32f4xx_hal_msp.c`, `CODE/Src/stm32f4xx_it.c`)**: Configures alternate-function open-drain pins (`AF4`), pull-up settings, peripheral clock gating, and Cortex-M4 exception/SysTick handlers.
+
+---
+
+## 2. System Clock Tree (`SystemClock_Config`)
+
+Configured in `CODE/Src/main.c` using the internal 16 MHz HSI oscillator and PLL:
+
+| Clock Domain | Configuration | Resulting Frequency |
+| :--- | :--- | :--- |
+| **Oscillator Source** | `RCC_OSCILLATORTYPE_HSI` (`HSI` ON) | 16 MHz |
+| **PLL Input / VCO** | `PLLM = 8`, `PLLN = 64` | VCO = 128 MHz |
+| **PLL Output (`PLLCLK`)** | `PLLP = RCC_PLLP_DIV2` | 64 MHz |
+| **SYSCLK** | `RCC_SYSCLKSOURCE_PLLCLK` | 64 MHz |
+| **AHB (`HCLK`)** | `RCC_SYSCLK_DIV4` | 16 MHz |
+| **APB1 (`PCLK1`)** | `RCC_HCLK_DIV2` | 8 MHz |
+| **APB2 (`PCLK2`)** | `RCC_HCLK_DIV1` | 16 MHz |
+| **Voltage Scale / Flash** | `PWR_REGULATOR_VOLTAGE_SCALE1` / `FLASH_LATENCY_0` | — |
+
+---
+
+## 3. PCF8574 4-Bit HD44780 Protocol (`lcd.c`)
+
+Because the PCF8574 is an 8-bit I2C I/O expander driving an HD44780 LCD in 4-bit mode, each 8-bit LCD byte is split into two nibbles (`data_u = byte & 0xF0` and `data_l = (byte << 4) & 0xF0`) and sent as a 4-byte I2C burst over `hi2c1` (`SLAVE_ADDRESS_LCD << 1` = `0x4E`):
+
+| Transfer Phase | Command (`RS = 0`) | Data (`RS = 1`) | Control Bits (`P3..P0`) |
+| :--- | :--- | :--- | :--- |
+| Upper nibble, Enable HIGH | `data_u \| 0x0C` | `data_u \| 0x0D` | Backlight=1, EN=1, RW=0, RS=0/1 |
+| Upper nibble, Enable LOW | `data_u \| 0x08` | `data_u \| 0x09` | Backlight=1, EN=0, RW=0, RS=0/1 |
+| Lower nibble, Enable HIGH | `data_l \| 0x0C` | `data_l \| 0x0D` | Backlight=1, EN=1, RW=0, RS=0/1 |
+| Lower nibble, Enable LOW | `data_l \| 0x08` | `data_l \| 0x09` | Backlight=1, EN=0, RW=0, RS=0/1 |
+
+### Initialization Sequence (`lcd_init`)
+1. Power-on settle delay: `50 ms`
+2. 8-bit wake-up retries: `0x30` (+ `5 ms`), `0x30` (+ `1 ms`), `0x30` (+ `10 ms`)
+3. Switch to 4-bit mode: `0x20` (+ `10 ms`)
+4. `LCD_CMD_FUNCTION_SET` (`0x28`): 4-bit interface, 2 lines, 5x8 font
+5. `LCD_CMD_DISPLAY_OFF` (`0x08`) -> `LCD_CMD_CLEAR_DISPLAY` (`0x01`, + `2 ms`) -> `LCD_CMD_ENTRY_MODE_SET` (`0x06`) -> `LCD_CMD_DISPLAY_ON` (`0x0C`)
+
+---
+
+## 4. DS1307 Register & BCD Layer (`rtc.c`)
+
+### Register Map (`rtc.h`)
+
+| Macro | Register Address | Contents / Bit Notes |
+| :--- | :--- | :--- |
+| `ADDR_SEC` | `0x00` | Bit 7 = `CH` (Clock Halt; `0` = running), Bits 6:0 = BCD Seconds (`00`–`59`) |
+| `ADDR_MIN` | `0x01` | BCD Minutes (`00`–`59`) |
+| `ADDR_HRS` | `0x02` | Bit 6 = `12/24` mode, Bit 5 = `AM/PM` (in 12h mode) or 20h bit, BCD Hours |
+| `ADDR_DAY` | `0x03` | Day of week (`1`–`7`) |
+| `ADDR_DATE` | `0x04` | BCD Date (`01`–`31`) |
+| `ADDR_MONTH` | `0x05` | BCD Month (`01`–`12`) |
+| `ADDR_YEAR` | `0x06` | BCD Year (`00`–`99`) |
+
+### Boot, Power-Loss & Error Handling Flow
+
+
+- "STM32F410RB (main.c)" → "16x2 LCD (I2C1 @ 0x27)" — lcd_init()
+- "STM32F410RB (main.c)" → "DS1307 (I2C2 @ 0x68)" — ds1307_init() [IsDeviceReady + clear CH bit if set]
+- "STM32F410RB (main.c)" → "DS1307 (I2C2 @ 0x68)" — ds1307_get_current_date(&current_date)
+- alt current_date.year == 0
+- "STM32F410RB (main.c)" → "16x2 LCD (I2C1 @ 0x27)" — Display "Setting Time..." (1000 ms)
+- "STM32F410RB (main.c)" → "DS1307 (I2C2 @ 0x68)" — ds1307_set_current_time(12:30:00, 24h)
+- "STM32F410RB (main.c)" → "DS1307 (I2C2 @ 0x68)" — ds1307_set_current_date(day=6, 16/01/26)
+- "STM32F410RB (main.c)" → "16x2 LCD (I2C1 @ 0x27)" — lcd_clear()
+- end
+- loop Every 1000 ms
+- "STM32F410RB (main.c)" → "DS1307 (I2C2 @ 0x68)" — ds1307_get_current_time() & ds1307_get_current_date()
+- "STM32F410RB (main.c)" → "16x2 LCD (I2C1 @ 0x27)" — Row 0 "Time: hh:mm:ss" / Row 1 "Date: dd/mm/yy"
+- end
+
+
+
+- **I2C Fault Detection**: `ds1307_read()` uses a `100 ms` HAL timeout and returns `0xFF` (`255`) if the DS1307 fails to ACK. In `main.c`, `number_string()` checks `num > 99` and renders `"ER"` in the affected `hh`, `mm`, `ss`, `dd`, `mm`, or `yy` field rather than freezing or showing garbage digits.
+
+
+</details>
+
+
+<a id="reference-hardware"></a>
+<details>
+<summary>Engineering reference — Hardware</summary>
+
+# Hardware & Pinout Reference
+
+This document summarizes the microcontroller pin assignments, I2C bus parameters, and hardware wiring for the **NUCLEO-F410RB** (`STM32F410RBTx`, `LQFP64`), **DS1307 RTC** module, and **PCF8574-based 16x2 I2C LCD**.
+
+---
+
+## 1. Bill of Materials
+
+| Component | Details | Role |
+| :--- | :--- | :--- |
+| **MCU Board** | STMicroelectronics NUCLEO-F410RB (`STM32F410RBTx`, LQFP64) | Host controller running STM32 HAL + custom BSP drivers |
+| **Real-Time Clock** | DS1307 I2C RTC module (battery-backed, 7-bit address `0x68`) | Maintains seconds, minutes, hours, day, date, month, year |
+| **Display** | 16x2 HD44780 LCD with PCF8574 I2C backpack (7-bit address `0x27`) | Displays formatted time (`hh:mm:ss`) and date (`dd/mm/yy`) |
+| **Prototyping** | Breadboard and jumper wires | Interconnects power rails and I2C1/I2C2 buses |
+
+---
+
+## 2. STM32F410RB Pinout & Peripheral Mapping
+
+Derived directly from `CODE/Inc/main.h`, `CODE/Src/main.c`, `CODE/Src/stm32f4xx_hal_msp.c`, and `STM32 PINOUT CONFIGUTATION.png`:
+
+| STM32 Pin | Signal / Label | Peripheral / Mode | Pull Config | Speed / Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `PB8` | `I2C1_SCL` | `GPIO_AF4_I2C1`, Open-Drain (`AF_OD`) | `GPIO_NOPULL` | `VERY_HIGH`; LCD SCL (400 kHz) |
+| `PB9` | `I2C1_SDA` | `GPIO_AF4_I2C1`, Open-Drain (`AF_OD`) | `GPIO_NOPULL` | `VERY_HIGH`; LCD SDA (400 kHz) |
+| `PB10` | `I2C2_SCL` | `GPIO_AF4_I2C2`, Open-Drain (`AF_OD`) | `GPIO_PULLUP` | `VERY_HIGH`; DS1307 SCL (100 kHz) |
+| `PB11` | `I2C2_SDA` | `GPIO_AF4_I2C2`, Open-Drain (`AF_OD`) | `GPIO_PULLUP` | `VERY_HIGH`; DS1307 SDA (100 kHz) |
+| `PC13` | `B1_Pin` | `GPIO_MODE_IT_FALLING` | `GPIO_NOPULL` | On-board Blue Push Button |
+| `PA5` | `LD2_Pin` | `GPIO_MODE_OUTPUT_PP` | `GPIO_NOPULL` | `LOW`; On-board Green LED |
+| `PA2` | `USART_TX_Pin` | `GPIO_AF7_USART2`, `AF_PP` | `GPIO_NOPULL` | `VERY_HIGH`; ST-LINK VCP TX |
+| `PA3` | `USART_RX_Pin` | `GPIO_AF7_USART2`, `AF_PP` | `GPIO_NOPULL` | `VERY_HIGH`; ST-LINK VCP RX |
+| `PA13` / `PA14` / `PB3` | `TMS` / `TCK` / `SWO` | Debug (SWD) | — | ST-LINK programming & trace |
+
+---
+
+## 3. Dual-I2C Bus Electrical & Protocol Summary
+
+| Parameter | I2C1 (LCD Bus) | I2C2 (RTC Bus) |
+| :--- | :--- | :--- |
+| **HAL Handle** | `hi2c1` (`I2CPIN1` in `lcd.h`) | `hi2c2` (in `rtc.h`) |
+| **Target Device** | PCF8574 + 16x2 LCD | DS1307 RTC |
+| **7-bit Address** | `0x27` (`SLAVE_ADDRESS_LCD`) | `0x68` |
+| **HAL 8-bit Address** | `0x4E` (`0x27 << 1`) | `0xD0` (`0x68 << 1`) |
+| **Bus Speed** | `400000` Hz (400 kHz Fast Mode) | `100000` Hz (100 kHz Standard Mode) |
+| **Duty Cycle** | `I2C_DUTYCYCLE_2` | `I2C_DUTYCYCLE_2` |
+| **Internal Pull-Ups** | Disabled (`GPIO_NOPULL` — relies on module/external pull-ups) | Enabled (`GPIO_PULLUP` on `PB10`/`PB11`) |
+
+---
+
+## 4. Wiring Checklist & Bring-Up Notes
+
+1. **Common Ground**: Tie `GND` of the NUCLEO-F410RB, DS1307 module, and PCF8574 LCD backpack together on the breadboard ground rail.
+2. **Power Rails**: Both the DS1307 and standard PCF8574 16x2 LCD backpacks typically operate from `5V` (`VCC`), while STM32 I2C pins are configured open-drain (`GPIO_MODE_AF_OD`). Verify your module's I2C pull-up rail voltage and Nucleo pin 5V tolerance before powering on.
+3. **Pull-Up Resistors**:
+   - `I2C1` (`PB8`/`PB9`) has `GPIO_NOPULL` configured in `stm32f4xx_hal_msp.c`, so the PCF8574 backpack's on-board pull-up resistors (or external pull-ups) must be present on `SCL`/`SDA`.
+   - `I2C2` (`PB10`/`PB11`) enables internal `GPIO_PULLUP`, though external 4.7 kΩ–10 kΩ pull-ups on the DS1307 module provide cleaner rising edges.
+4. **LCD Contrast**: If the backlight turns on but no characters appear, adjust the blue potentiometer on the PCF8574 backpack.
+5. **Address Verification**: If your PCF8574 backpack uses a PCF8574A chip or modified `A0`–`A2` solder jumpers (e.g. `0x3F` instead of `0x27`), update `SLAVE_ADDRESS_LCD` in `CODE/BSP/Inc/lcd.h`.
+
+
+</details>
