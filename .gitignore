@@ -1,0 +1,25 @@
+# Build outputs
+Debug/
+Release/
+build/
+*.o
+*.d
+*.su
+*.cyclo
+*.elf
+*.bin
+*.hex
+*.map
+*.list
+*.launch
+
+# STM32CubeIDE / Eclipse workspace metadata
+.metadata/
+*.tmp
+*.bak
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
